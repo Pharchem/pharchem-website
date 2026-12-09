@@ -298,6 +298,7 @@ var ACTIONS = Object.assign(typeof ACTIONS !== 'undefined' && ACTIONS ? ACTIONS 
   importLog: { roles: ['QA', 'ADMIN'], fn: function () { return rows_('ImportLog').slice(-60).reverse().map(function (r) { r = strip_(r); r.details = parseJson_(r.details, []); return r; }); } },
   updateMasterDocs: { roles: ['QA'], fn: apiUpdateMasterDocs_, write: true },
   upload: { roles: ['PRD', 'QC'], fn: apiUpload_, write: true },
+  stageChunk: { roles: ['PRD', 'QC'], fn: apiStageChunk_ },
   decide: { roles: ['QA'], fn: apiDecide_, write: true },
   recordHardcopy: { roles: ['QA'], fn: apiRecordHardcopy_, write: true },
   resolveDiscrepancy: { roles: ['QA'], fn: apiResolveDiscrepancy_, write: true },
@@ -846,8 +847,11 @@ function apiUpload_(user, p) {
     parseJson_(v.files, []).forEach(function (f) { existingHashes[f.sha256] = v; });
   });
 
+  var staged = [];
   var prepared = files.map(function (f) {
-    var bytes = Utilities.base64Decode(f.base64);
+    var b64 = f.base64;
+    if (f.stageId) { var st = readStaged_(f.stageId, Number(f.chunks)); b64 = st.base64; staged = staged.concat(st.files); }
+    var bytes = Utilities.base64Decode(b64 || '');
     if (!bytes.length) { throw new Error(f.name + ' is empty.'); }
     if (bytes.length > maxBytes) { throw new Error(f.name + ' is larger than ' + setting_('MAX_FILE_MB') + ' MB.'); }
     var head = String.fromCharCode.apply(null, bytes.slice(0, 5).map(function (x) { return x & 255; }));
@@ -914,8 +918,11 @@ function apiUpload_(user, p) {
       user.name + ' (' + user.role + ') uploaded <b>' + DOC_TYPES[d.type].label + '</b> version ' + n +
       ' (' + totalPages + ' pages)' + (late ? ', <b style="color:#b91c1c">late by ' + v.lateHours + ' h</b>' : '') +
       '. Please verify it by <b>' + fmt_(verifyDue) + '</b>.', docFacts_(b, d, now)));
+  staged.forEach(function (f) { try { f.setTrashed(true); } catch (e) { /* cleaned up by the hourly job */ } });
   var aiQueued = false;
   try { aiQueued = !!queueScan_(v.id); } catch (e) { /* checks are optional */ }
+  // Start the reading right away instead of waiting for the 5-minute timer (the upload must never fail because of it).
+  if (aiQueued && typeof submitPending_ === 'function') { try { submitPending_(); } catch (e) { /* the timer picks it up */ } }
   var entered = aiQueued ? null : storeEntered_(v.id, p, user);
   return { versionId: v.id, versionNo: n, verifyDueAt: iso_(verifyDue), lateHours: v.lateHours, aiQueued: aiQueued, valuesChecked: !!entered };
 }
@@ -1330,6 +1337,7 @@ function runReminders() {
   if (!lock.tryLock(60000)) { return; }
   try {
     try { maybeGmpSync_(); } catch (e) { /* the sync must never stop the reminders */ }
+    try { cleanStaging_(); } catch (e) { /* ignore */ }
     var now = Date.now();
     var hol = holidayMap_();
     var dailyHour = Number(setting_('DAILY_REMINDER_HOUR'));
@@ -2317,6 +2325,57 @@ function activeChecklist_(docType) {
   return rows_('Checklists').filter(function (c) { return c.docType === docType && c.active === 'Y'; })
     .sort(function (a, b) { return Number(a.order) - Number(b.order); })
     .map(function (c) { return { id: c.id, item: c.item }; });
+}
+
+/**
+ * Large scans are sent in pieces of a few MB (one call each, so the page can show progress and a slow
+ * phone connection does not have to carry a 30 MB request in one go). Each piece is parked as a small text
+ * file in "_uploads in progress" under the BDVS root until the upload is completed, then removed.
+ */
+function apiStageChunk_(user, p) {
+  var id = String(p.uploadId || '');
+  if (!/^[A-Za-z0-9]{8,40}$/.test(id)) { throw new Error('Invalid upload id.'); }
+  var index = Number(p.index), total = Number(p.total);
+  if (!(index >= 0 && index < total && total <= 400 && Math.floor(index) === index)) { throw new Error('Invalid chunk index.'); }
+  var data = String(p.base64 || '');
+  if (!data || data.length > 4500000 || /[^A-Za-z0-9+\/=]/.test(data)) { throw new Error('Invalid chunk.'); }
+  stagingFolder_().createFile(Utilities.newBlob(data, 'text/plain', 'stg_' + id + '_' + index + '_of_' + total));
+  return { index: index, total: total };
+}
+
+function stagingFolder_() {
+  var root = DriveApp.getFolderById(PropertiesService.getScriptProperties().getProperty('ROOT_FOLDER_ID'));
+  var it = root.getFoldersByName('_uploads in progress');
+  return it.hasNext() ? it.next() : root.createFolder('_uploads in progress');
+}
+
+/** Puts the pieces of one staged file back together. Returns the base64 text and the piece files (to remove). */
+function readStaged_(uploadId, chunks) {
+  if (!/^[A-Za-z0-9]{8,40}$/.test(String(uploadId)) || !(chunks > 0)) { throw new Error('Invalid staged file.'); }
+  var parts = {}, files = [];
+  var it = stagingFolder_().getFiles();
+  var re = new RegExp('^stg_' + uploadId + '_(\\d+)_of_' + chunks + '$');
+  while (it.hasNext()) {
+    var f = it.next();
+    var m = String(f.getName()).match(re);
+    if (m) { parts[Number(m[1])] = f.getBlob().getDataAsString(); files.push(f); }
+  }
+  var out = [];
+  for (var i = 0; i < chunks; i++) {
+    if (parts[i] == null) { throw new Error('The upload was interrupted (part ' + (i + 1) + ' of ' + chunks + ' missing). Please upload the file again.'); }
+    out.push(parts[i]);
+  }
+  return { base64: out.join(''), files: files };
+}
+
+/** Pieces of uploads that were never completed are removed after a day (called from the hourly timer). */
+function cleanStaging_() {
+  var cutoff = Date.now() - DAY;
+  var it = stagingFolder_().getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    try { if (f.getDateCreated().getTime() < cutoff) { f.setTrashed(true); } } catch (e) { /* ignore */ }
+  }
 }
 
 function docFolder_(b, d) {

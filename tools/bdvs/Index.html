@@ -65,7 +65,25 @@ textarea{min-height:60px}
 .facts{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:6px 14px;margin-bottom:8px}
 .facts div b{display:block;font-size:11px;color:var(--mut);font-weight:600;text-transform:uppercase}
 .split{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(320px,1fr);gap:14px}
-@media(max-width:900px){.split{grid-template-columns:1fr}}
+.split>div{min-width:0}
+.vtabs{display:none;gap:6px;margin-bottom:8px}
+.vtabs button{flex:1;padding:10px;border:1px solid var(--pri);background:#fff;color:var(--pri);border-radius:8px;font-weight:600;cursor:pointer}
+.vtabs button.on{background:var(--pri);color:#fff}
+@media(max-width:900px){.split{grid-template-columns:1fr}.vtabs{display:flex}.split>div{display:none}.split>div.show{display:block}.viewer{height:62vh}}
+.prog{height:10px;background:var(--grayb);border-radius:5px;overflow:hidden;margin:6px 0}
+.prog div{height:100%;background:var(--pri);width:0;transition:width .3s}
+.ubtns{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
+.ubtns .btn{padding:11px 16px}
+/* Phone: tables become stacked cards, buttons get thumb-sized */
+@media(max-width:700px){
+main{padding:12px}.modal{padding:14px 12px;overflow:hidden}.modal-bg{padding:10px 4px}.facts{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
+.btn.sm{padding:8px 12px;font-size:13px}
+.ck .opts label{padding:6px 2px}
+.tw table.cards thead{display:none}.tw table.cards tr{display:block;border-bottom:6px solid var(--bg);padding:6px 0}
+.tw table.cards td{display:block;border:0;padding:3px 10px}.tw table.cards td:empty{display:none}
+.tw table.cards td[data-l]::before{content:attr(data-l) ": ";color:var(--mut);font-size:11px;text-transform:uppercase}
+.tw table.cards tr.over td:first-child{box-shadow:none;border-left:3px solid var(--bad)}
+}
 .viewer{border:1px solid var(--line);border-radius:10px;background:#334155;display:flex;flex-direction:column;height:78vh}
 .viewer .vt{background:#1e293b;color:#fff;padding:6px 8px;display:flex;gap:6px;align-items:center;flex-wrap:wrap;border-radius:10px 10px 0 0}
 .viewer .vt button,.viewer .vt select{background:#334155;color:#fff;border:1px solid #475569;border-radius:5px;padding:3px 8px;cursor:pointer}
@@ -188,17 +206,17 @@ function askWho() {
   return new Promise(function (resolve) {
     if ($('who_in')) return;
     var bg = openModal('<div class="mh"><h2>Who is working?</h2></div><p>This is the shared <b>' + esc(DEPT[S.boot.user.role]) + '</b> login. Enter <b>your own name</b>; it is recorded with everything you do until you log out.</p>' +
-      '<label class="f">Your full name</label><input type="text" id="who_in" autocomplete="off"><div id="who_err"></div>' +
+      '<label class="f">Your full name</label><input type="text" id="who_in" autocomplete="off" value="' + esc(recall('bdvs_who')) + '"><div id="who_err"></div>' +
       '<div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="endSession()">Log out</button><button class="btn" id="who_ok">Continue</button></div>');
     var ok = function () {
       var v = $('who_in').value.replace(/\s+/g, ' ').trim();
       if (!/^[A-Za-z][A-Za-z .'-]{2,39}$/.test(v)) { showErr('who_err', 'Enter your name using letters only (at least 3).'); return; }
-      S.who = v; try { sessionStorage.setItem('bdvs_who', v); } catch (e) {}
+      S.who = v; try { sessionStorage.setItem('bdvs_who', v); } catch (e) {} remember('bdvs_who', v);
       bg.remove(); renderShell(); renderNav(S.navCounts); resolve(v);
     };
     $('who_ok').onclick = ok;
     $('who_in').onkeydown = function (e) { if (e.key === 'Enter') ok(); };
-    $('who_in').focus();
+    $('who_in').focus(); $('who_in').select();
   });
 }
 function busy(btn, on, label) {
@@ -251,14 +269,16 @@ function bumpIdle() {
   var mins = S.boot ? S.boot.config.sessionTimeoutMin : 15;
   S.idle = setTimeout(function () { endSession('Logged out after ' + mins + ' minutes of inactivity.'); }, mins * 60000);
 }
-['click', 'keydown'].forEach(function (ev) { document.addEventListener(ev, function () { if (S.token) bumpIdle(); }); });
+['click', 'keydown', 'touchstart'].forEach(function (ev) { document.addEventListener(ev, function () { if (S.token) bumpIdle(); }, { passive: true }); });
+function remember(k, v) { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) {} }
+function recall(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 
 function endSession(msg) {
   if (S.token) { rpc('logout', S.token).catch(function () {}); }
   S.token = null; S.boot = null; S.dash = null; S.view = null; S.batch = null; S.master = null; S.navCounts = null; S.who = null;
   try { sessionStorage.removeItem('bdvs_who'); } catch (e) {}
   try { sessionStorage.removeItem('bdvs_t'); } catch (e) {}
-  clearTimeout(S.idle); clearInterval(S.pollTimer);
+  clearTimeout(S.idle); clearInterval(S.pollTimer); clearTimeout(S.ckPoll);
   $('modals').innerHTML = '';
   renderLogin(msg);
 }
@@ -267,15 +287,17 @@ function renderLogin(msg) {
   $('app').innerHTML = '<div class="login card"><h2 style="color:var(--pri)">Batch Document Verification</h2>' +
     '<p class="small">BMR / BPR &middot; COA &amp; raw data &middot; QA verification &middot; hardcopy &middot; batch data verification</p>' +
     (msg ? '<div class="okmsg">' + esc(msg) + '</div>' : '') +
-    '<form id="lf"><label class="f">Username</label><input type="text" id="lu" autocomplete="username" autofocus>' +
+    '<form id="lf"><label class="f">Username</label><input type="text" id="lu" autocomplete="username" autocapitalize="none" value="' + esc(recall('bdvs_u')) + '">' +
     '<label class="f" style="margin-top:10px">Password</label><input type="password" id="lp" autocomplete="current-password">' +
-    '<div id="lerr"></div><button class="btn" style="width:100%;margin-top:14px" id="lb">Log in</button></form>' +
+    '<div id="lerr"></div><button class="btn" style="width:100%;margin-top:14px;padding:12px" id="lb">Log in</button></form>' +
     '<p class="small" style="margin-top:14px">Use your department login and enter your own name when asked. Never share the password outside your department: every action is recorded against your name in the audit trail.</p></div>';
+  $(recall('bdvs_u') ? 'lp' : 'lu').focus();
   $('lf').onsubmit = function (e) {
     e.preventDefault();
     var b = $('lb'); busy(b, true, 'Logging in');
     rpc('login', $('lu').value, $('lp').value, navigator.userAgent.slice(0, 150)).then(function (r) {
       if (!r.ok) throw new Error(r.error);
+      remember('bdvs_u', $('lu').value.trim());
       S.token = r.data.token;
       try { sessionStorage.setItem('bdvs_t', S.token); } catch (e) {}
       return start();
@@ -439,15 +461,15 @@ function checkChip(x) {
 function drawDash() {
   var rows = filteredBatches();
   var showBoth = !(role() === 'PRD' || role() === 'QC');
-  $('dt').innerHTML = '<table><thead><tr><th>Batch</th><th>Product</th><th>Customer / invoice</th><th>Dispatched</th><th>Batch status</th>' +
+  $('dt').innerHTML = '<table class="cards"><thead><tr><th>Batch</th><th>Product</th><th>Customer / invoice</th><th>Dispatched</th><th>Batch status</th>' +
     (showBoth ? '<th>BMR / BPR (PRD)</th><th>COA + raw data (QC)</th>' : '<th>My document</th>') + '<th></th></tr></thead><tbody>' +
     (rows.length ? rows.map(function (b) {
       var bmr = b.docs.filter(function (x) { return x.type === 'BMR_BPR'; })[0];
       var coa = b.docs.filter(function (x) { return x.type === 'COA_RAW'; })[0];
       var day = b.status === 'CLOSED' ? '' : ' <span class="chip ' + (b.ageDays > 3 ? 'c-bad' : b.ageDays >= 2 ? 'c-warn' : 'c-ok') + '" title="Days since dispatch (target: all data verified within 3 days)">Day ' + b.ageDays + '</span>';
       return '<tr class="' + (b.overdue ? 'over' : '') + '"><td><b>' + esc(b.batchNo) + '</b>' + day + '<br><span class="small">' + esc(b.site) + '</span></td><td>' + esc(b.product) + '<br><span class="small">' + esc(b.batchSize) + '</span></td>' +
-        '<td>' + esc(b.customer) + '<br><span class="small">' + esc(b.invoiceNo) + ' &middot; ' + esc(b.market) + '</span></td><td>' + fYmd(b.dispatchDate) + '</td><td>' + chip(BATCH_STATUS, b.status) + '</td>' +
-        (showBoth ? '<td>' + docCell(bmr) + '</td><td>' + docCell(coa) + '</td>' : '<td>' + docCell(b.docs[0]) + '</td>') +
+        '<td>' + esc(b.customer) + '<br><span class="small">' + esc(b.invoiceNo) + ' &middot; ' + esc(b.market) + '</span></td><td data-l="Dispatched">' + fYmd(b.dispatchDate) + '</td><td>' + chip(BATCH_STATUS, b.status) + '</td>' +
+        (showBoth ? '<td data-l="BMR">' + docCell(bmr) + '</td><td data-l="COA">' + docCell(coa) + '</td>' : '<td>' + docCell(b.docs[0]) + '</td>') +
         '<td><button class="btn sm sec" onclick="openBatch(\'' + b.id + '\')">Open</button></td></tr>';
     }).join('') : '<tr><td colspan="8" class="muted" style="padding:20px;text-align:center">No batches match.</td></tr>') + '</tbody></table>';
 }
@@ -499,10 +521,10 @@ function viewTasks(v) {
 }
 function taskTable(list, actions) {
   if (!list.length) return '<div class="card muted">Nothing here.</div>';
-  return '<div class="tw"><table><thead><tr><th>Batch</th><th>Product</th><th>Dispatched</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
+  return '<div class="tw"><table class="cards"><thead><tr><th>Batch</th><th>Product</th><th>Dispatched</th><th>Status</th><th>Action</th></tr></thead><tbody>' +
     list.map(function (i) {
       return '<tr class="' + (i.d.overdue ? 'over' : '') + '"><td><b>' + esc(i.b.batchNo) + '</b><br><span class="small">' + esc(i.b.customer) + '</span></td><td>' + esc(i.b.product) +
-        '</td><td>' + fYmd(i.b.dispatchDate) + '</td><td>' + docCell(i.d) + '</td><td>' + actions(i) + '</td></tr>';
+        '</td><td data-l="Dispatched">' + fYmd(i.b.dispatchDate) + '</td><td>' + docCell(i.d) + '</td><td>' + actions(i) + '</td></tr>';
     }).join('') + '</tbody></table></div>';
 }
 
@@ -528,17 +550,20 @@ function openUpload(docId) {
     '</div><div><b>Upload deadline</b>' + fDT(t.d.dueAt) + ' ' + left(t.d.dueAt) + '</div></div>' +
     masterDocsHtml(t.b.masterDocs) +
     (t.d.status === 'REJECTED' ? '<div class="err">This document was rejected by QA. Correct it as per the observations and upload the complete corrected scan (it becomes a new version; earlier versions are kept).</div>' : '') +
-    '<label class="f">Scanned files (PDF preferred; JPG/PNG pages are combined into one PDF). Max ' + S.boot.config.maxFileMb + ' MB per file.</label>' +
-    '<input type="file" id="upf" multiple accept="application/pdf,image/jpeg,image/png">' +
+    '<label class="f">Scanned files (PDF from the scanner, or photos of each page - photos are combined into one PDF in the order added). Max ' + S.boot.config.maxFileMb + ' MB per file.</label>' +
+    '<div class="ubtns"><button type="button" class="btn" onclick="$(\'upf\').click()">Choose scan / photos</button><button type="button" class="btn sec" onclick="$(\'upc\').click()">Take photo of a page</button></div>' +
+    '<input type="file" id="upf" multiple accept="application/pdf,image/jpeg,image/png" style="display:none">' +
+    '<input type="file" id="upc" accept="image/*" capture="environment" style="display:none">' +
     '<div id="upl" style="margin:8px 0"></div>' +
-    '<div class="grid2"><div><label class="f">Total number of pages scanned (count from the physical document)</label><input type="number" min="1" id="upp"></div></div>' +
+    '<div class="grid2"><div><label class="f">Total number of pages (filled from the files - correct it if the paper document has a different count)</label><input type="number" min="1" id="upp" oninput="this.dataset.manual=1"></div></div>' +
     '<div id="upv"></div>' +
     '<h3>Upload confirmation</h3><label style="display:block;margin:5px 0"><input type="checkbox" class="upc" data-k="all"> I checked the scan against the paper original: <b>all pages in order and legible, all entries and signatures present, page count matches the index, attachments included</b>.</label>' +
     '<label class="f" style="margin-top:8px">Remarks (optional)</label><textarea id="upr"></textarea>' +
     sigField('upsig') +
     '<div id="uperr"></div><div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn sec" onclick="closeModal(this)">Cancel</button><button class="btn" id="upb">Upload</button></div>');
   $('upf').onchange = function (e) { addFiles(e.target.files); };
-  $('upb').onclick = submitUpload;
+  $('upc').onchange = function (e) { addFiles(e.target.files); };
+  $('upb').onclick = function () { submitUpload(); };
   UP.form = null;
   call('formFields', { docId: docId }).then(function (f) {
     UP.form = f;
@@ -556,29 +581,69 @@ function addFiles(list) {
   var max = S.boot.config.maxFileMb * 1048576;
   Array.prototype.forEach.call(list, function (f) {
     var item = { file: f, name: f.name, kind: /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name) ? 'pdf' : (/^image\/(jpeg|png)$/.test(f.type) ? 'img' : 'bad'), pages: null, err: '' };
-    if (item.kind === 'bad') item.err = 'Not a PDF, JPG or PNG';
-    else if (f.size > max) item.err = 'Larger than ' + S.boot.config.maxFileMb + ' MB';
+    if (item.kind === 'bad') item.err = /^image\//.test(f.type) ? 'Photo format not accepted - use JPG or PNG' : 'Not a PDF, JPG or PNG';
     else if (f.size === 0) item.err = 'Empty file';
+    else if (f.size > max) { item.err = 'Larger than ' + S.boot.config.maxFileMb + ' MB'; item.canShrink = item.kind === 'pdf'; }
     UP.files.push(item);
-    if (item.kind === 'img' && !item.err) item.pages = 1;
-    if (item.kind === 'pdf' && !item.err) {
+    if (item.kind === 'img' && !item.err) item.pages = 1; // photos are shrunk to a sensible size when the PDF is built
+    if (item.kind === 'pdf' && (!item.err || item.canShrink)) {
       item.pages = '...';
       f.arrayBuffer().then(function (buf) {
         return pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
       }).then(function (pdf) { item.pages = pdf.numPages; drawFiles(); })
-        .catch(function (e) { item.err = e && e.name === 'PasswordException' ? 'Password-protected PDF - not accepted' : 'Cannot read this PDF (' + (e.message || e) + ')'; item.pages = null; drawFiles(); });
+        .catch(function (e) { item.err = e && e.name === 'PasswordException' ? 'Password-protected PDF - not accepted' : 'Cannot read this PDF (' + (e.message || e) + ')'; item.canShrink = false; item.pages = null; drawFiles(); });
     }
   });
-  $('upf').value = '';
+  $('upf').value = ''; if ($('upc')) $('upc').value = '';
   drawFiles();
 }
+function mb(n) { return (n / 1048576).toFixed(1) + ' MB'; }
 function drawFiles() {
+  if (!UP || !$('upl')) return;
   var total = UP.files.reduce(function (s, f) { return s + (typeof f.pages === 'number' && !f.err ? f.pages : 0); }, 0);
-  $('upl').innerHTML = UP.files.length ? '<table><tbody>' + UP.files.map(function (f, i) {
-    return '<tr><td>' + esc(f.name) + '</td><td>' + (f.kind === 'img' ? 'image (1 page)' : f.pages == null ? '' : f.pages + ' page(s)') + '</td><td>' +
-      (f.err ? '<span style="color:var(--bad)">' + esc(f.err) + '</span>' : '<span style="color:var(--ok)">OK</span>') + '</td><td><button class="btn sm sec" onclick="UP.files.splice(' + i + ',1);drawFiles()">Remove</button></td></tr>';
-  }).join('') + '</tbody></table><p class="small">Pages detected in files: <b>' + total + '</b>' +
-    (UP.files.some(function (f) { return f.kind === 'img'; }) ? ' &middot; images will be combined into one PDF in the order listed' : '') + '</p>' : '';
+  var imgs = UP.files.filter(function (f) { return f.kind === 'img' && !f.err; }).length;
+  $('upl').innerHTML = UP.files.length ? '<div class="tw" style="max-height:none"><table><tbody>' + UP.files.map(function (f, i) {
+    return '<tr><td>' + esc(f.name) + (f.reduced ? ' <span class="chip c-gray">size reduced</span>' : '') + '<br><span class="small">' + (f.kind === 'img' ? 'photo, 1 page' : f.pages == null ? '' : f.pages + ' page(s)') + ' &middot; ' + mb(f.file.size) + '</span></td><td>' +
+      (f.err ? '<span style="color:var(--bad)">' + esc(f.err) + '</span>' + (f.canShrink && typeof f.pages === 'number' ? ' <button class="btn sm" onclick="shrinkPdf(' + i + ')">Reduce size</button>' : '') : '<span style="color:var(--ok)">OK</span>') +
+      '</td><td style="text-align:right"><button class="btn sm sec" onclick="UP.files.splice(' + i + ',1);drawFiles()">Remove</button></td></tr>';
+  }).join('') + '</tbody></table></div><p class="small">Pages in the files: <b>' + total + '</b>' +
+    (imgs ? ' &middot; ' + imgs + ' photo(s) will be combined into one PDF in the order listed' : '') + '</p>' : '<p class="small muted">No files added yet.</p>';
+  var pp = $('upp');
+  if (pp && !pp.dataset.manual) pp.value = total || '';
+}
+/** A scanner PDF over the size limit is re-saved page by page as compact JPEG images (about 150 dpi - handwriting stays readable). */
+function shrinkPdf(i) {
+  var it = UP.files[i]; if (!it || it.busy) return;
+  it.busy = true; it.err = 'Reducing size... page 0 of ' + it.pages; it.canShrink = false; drawFiles();
+  var jsPDF = window.jspdf.jsPDF, doc = null;
+  it.file.arrayBuffer().then(function (buf) { return pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise; }).then(function (pdf) {
+    var n = pdf.numPages, p = Promise.resolve();
+    for (var k = 1; k <= n; k++) {
+      (function (k) {
+        p = p.then(function () { return pdf.getPage(k); }).then(function (pg) {
+          var vp1 = pg.getViewport({ scale: 1 });
+          var scale = Math.min(2, 1700 / Math.max(vp1.width, vp1.height));
+          var vp = pg.getViewport({ scale: scale });
+          var c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+          var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+          return pg.render({ canvasContext: ctx, viewport: vp }).promise.then(function () {
+            var land = c.width > c.height, W = land ? 297 : 210, H = land ? 210 : 297;
+            if (!doc) doc = new jsPDF({ orientation: land ? 'l' : 'p', unit: 'mm', format: 'a4', compress: true }); else doc.addPage('a4', land ? 'l' : 'p');
+            var s = Math.min(W / c.width, H / c.height);
+            doc.addImage(c.toDataURL('image/jpeg', 0.8), 'JPEG', (W - c.width * s) / 2, (H - c.height * s) / 2, c.width * s, c.height * s);
+            it.err = 'Reducing size... page ' + k + ' of ' + n; drawFiles();
+          });
+        });
+      })(k);
+    }
+    return p.then(function () { return doc.output('blob'); });
+  }).then(function (blob) {
+    var max = S.boot.config.maxFileMb * 1048576;
+    it.file = new File([blob], it.name.replace(/\.pdf$/i, '') + '_reduced.pdf', { type: 'application/pdf' });
+    it.name = it.file.name; it.reduced = true; it.busy = false;
+    it.err = it.file.size > max ? 'Still larger than ' + S.boot.config.maxFileMb + ' MB - scan at a lower resolution or split the document' : '';
+    drawFiles();
+  }).catch(function (e) { it.busy = false; it.err = 'Could not reduce this PDF (' + (e.message || e) + ')'; drawFiles(); });
 }
 function readB64(blobOrBuf) {
   return new Promise(function (res, rej) {
@@ -595,23 +660,25 @@ function imagesToPdf(items) {
   return items.reduce(function (p, it) {
     return p.then(function () {
       return new Promise(function (res, rej) {
-        var fr = new FileReader();
-        fr.onload = function () {
-          var img = new Image();
-          img.onload = function () {
-            var land = img.width > img.height;
-            var W = land ? 297 : 210, H = land ? 210 : 297;
-            if (!doc) doc = new jsPDF({ orientation: land ? 'l' : 'p', unit: 'mm', format: 'a4', compress: true });
-            else doc.addPage('a4', land ? 'l' : 'p');
-            var s = Math.min(W / img.width, H / img.height);
-            var w = img.width * s, h = img.height * s;
-            doc.addImage(fr.result, it.file.type === 'image/png' ? 'PNG' : 'JPEG', (W - w) / 2, (H - h) / 2, w, h);
-            res();
-          };
-          img.onerror = function () { rej(new Error('Cannot read image ' + it.name)); };
-          img.src = fr.result;
+        var url = URL.createObjectURL(it.file);
+        var img = new Image();
+        img.onload = function () {
+          URL.revokeObjectURL(url);
+          // Phone photos are 3-6 MB each; 2000 px on the long edge (about 240 dpi on A4) keeps handwriting sharp at a tenth of the size.
+          var k = Math.min(1, 2000 / Math.max(img.width, img.height));
+          var c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+          var ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0, c.width, c.height);
+          var land = c.width > c.height;
+          var W = land ? 297 : 210, H = land ? 210 : 297;
+          if (!doc) doc = new jsPDF({ orientation: land ? 'l' : 'p', unit: 'mm', format: 'a4', compress: true });
+          else doc.addPage('a4', land ? 'l' : 'p');
+          var s = Math.min(W / c.width, H / c.height);
+          var w = c.width * s, h = c.height * s;
+          doc.addImage(c.toDataURL('image/jpeg', 0.85), 'JPEG', (W - w) / 2, (H - h) / 2, w, h);
+          res();
         };
-        fr.readAsDataURL(it.file);
+        img.onerror = function () { URL.revokeObjectURL(url); rej(new Error('Cannot read image ' + it.name)); };
+        img.src = url;
       });
     });
   }, Promise.resolve()).then(function () { return doc.output('arraybuffer'); });
@@ -640,26 +707,56 @@ function submitUpload(confirmDuplicate) {
   var pdfs = files.filter(function (f) { return f.kind === 'pdf'; });
   var imgs = files.filter(function (f) { return f.kind === 'img'; });
   var out = [];
+  var prog = function (done, total, label) {
+    var el = $('uprog');
+    if (!el) { el = document.createElement('div'); el.id = 'uprog'; el.className = 'small'; $('uperr').parentNode.insertBefore(el, $('uperr')); }
+    el.innerHTML = '<div class="prog"><div style="width:' + Math.round(100 * done / total) + '%"></div></div>' + esc(label) + ' - keep this page open';
+  };
   Promise.all(pdfs.map(function (f) { return readB64(f.file).then(function (b64) { out.push({ name: f.name, base64: b64, pages: f.pages }); }); }))
     .then(function () {
       if (!imgs.length) return;
-      return imagesToPdf(imgs).then(readB64).then(function (b64) { out.push({ name: 'scanned_images.pdf', base64: b64, pages: imgs.length }); });
+      return imagesToPdf(imgs).then(readB64).then(function (b64) { out.push({ name: 'scanned_pages.pdf', base64: b64, pages: imgs.length }); });
     })
-    .then(function () {
-      busy(b, false); busy(b, true, 'Uploading');
-      return call('upload', { docId: UP.docId, declaredPages: declared, checklist: checks, remarks: $('upr').value, files: out, confirmDuplicate: confirmDuplicate === true, values: values, header: header, performedBy: sigName('upsig') });
+    .then(function () { return stageFiles(out, prog); })
+    .then(function (sent) {
+      busy(b, false); busy(b, true, 'Saving');
+      return call('upload', { docId: UP.docId, declaredPages: declared, checklist: checks, remarks: $('upr').value, files: sent, confirmDuplicate: confirmDuplicate === true, values: values, header: header, performedBy: sigName('upsig') });
     })
     .then(function (r) {
-      busy(b, false);
+      busy(b, false); if ($('uprog')) $('uprog').remove();
       if (r.needConfirm) {
         return confirmBox('Possible duplicate file', r.message + '\n\nUpload anyway?').then(function (yes) { if (yes) submitUpload(true); });
       }
       closeModal(b);
-      toast('Uploaded as version ' + r.versionNo + '. QA has been notified (verification due ' + fDT(r.verifyDueAt) + ').' + (r.aiQueued ? ' Automatic check started - results in "Automatic check" within about an hour.' : r.valuesChecked ? ' Values recorded for QA.' : '') + (Number(r.lateHours) > 0 ? ' Marked LATE by ' + r.lateHours + ' h.' : ''));
-      if (r.aiQueued) { call('runAiNow', {}).catch(function () {}); } // start the reading at once instead of waiting for the timer
+      toast('Uploaded as version ' + r.versionNo + '. QA has been notified (verification due ' + fDT(r.verifyDueAt) + ').' + (r.aiQueued ? ' The automatic reading has started - results appear under "Automatic check" in a few minutes.' : r.valuesChecked ? ' Values recorded for QA.' : '') + (Number(r.lateHours) > 0 ? ' Marked LATE by ' + r.lateHours + ' h.' : ''));
       go(S.view);
     })
-    .catch(function (e) { busy(b, false); showErr('uperr', e); });
+    .catch(function (e) { busy(b, false); if ($('uprog')) $('uprog').remove(); showErr('uperr', e); });
+}
+/* Big scans go to the server in pieces of about 2 MB, one call each, so the bar moves and a weak
+   phone connection never has to carry one huge request. Small uploads go in one go as before. */
+var CHUNK = 2800000; // base64 characters per piece (~2.1 MB of PDF)
+function stageFiles(out, prog) {
+  var totalChars = out.reduce(function (s, f) { return s + f.base64.length; }, 0);
+  if (totalChars <= CHUNK) { prog(1, 1, 'Uploading ' + mb(totalChars * 0.75)); return Promise.resolve(out); }
+  var sentChars = 0, sent = [];
+  return out.reduce(function (p, f) {
+    return p.then(function () {
+      var id = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+      var n = Math.ceil(f.base64.length / CHUNK), q = Promise.resolve();
+      for (var i = 0; i < n; i++) {
+        (function (i) {
+          q = q.then(function () {
+            var piece = f.base64.slice(i * CHUNK, (i + 1) * CHUNK);
+            return call('stageChunk', { uploadId: id, index: i, total: n, base64: piece }).then(function () {
+              sentChars += piece.length; prog(sentChars, totalChars, 'Uploading ' + mb(sentChars * 0.75) + ' of ' + mb(totalChars * 0.75));
+            });
+          });
+        })(i);
+      }
+      return q.then(function () { sent.push({ name: f.name, pages: f.pages, stageId: id, chunks: n }); });
+    });
+  }, Promise.resolve()).then(function () { return sent; });
 }
 
 /* ======================= batch detail ======================= */
@@ -745,16 +842,17 @@ function docCard(b, d) {
 
 /* ======================= PDF viewer ======================= */
 function Viewer(el, versionId, files) {
-  this.el = el; this.versionId = versionId; this.files = files; this.idx = 0; this.page = 1; this.scale = 1.3; this.pdf = null;
+  this.el = el; this.versionId = versionId; this.files = files; this.idx = 0; this.page = 1; this.scale = 0; this.pdf = null; // scale 0 = fit the width
   el.innerHTML = '<div class="vt"><select class="vf">' + files.map(function (f, i) { return '<option value="' + i + '">' + esc(f.name.replace(/^.*?_v\d+_\d+_/, '')) + ' (' + f.pages + ' p)</option>'; }).join('') + '</select>' +
-    '<button class="vp">&lsaquo; Prev</button><span class="vn">-</span><button class="vx">Next &rsaquo;</button><button class="vzo">&minus;</button><button class="vzi">+</button>' +
+    '<button class="vp">&lsaquo; Prev</button><span class="vn" title="Tap to fit the page to the width" style="cursor:pointer">-</span><button class="vx">Next &rsaquo;</button><button class="vzo" title="Zoom out">&minus;</button><button class="vzi" title="Zoom in">+</button>' +
     '<span class="vi small"></span><span style="flex:1"></span><button class="vd">Download</button></div><div class="cv"><span class="spin"></span></div>';
   var self = this;
   el.querySelector('.vf').onchange = function (e) { self.load(Number(e.target.value)); };
   el.querySelector('.vp').onclick = function () { if (self.page > 1) { self.page--; self.render(); } };
   el.querySelector('.vx').onclick = function () { if (self.pdf && self.page < self.pdf.numPages) { self.page++; self.render(); } };
-  el.querySelector('.vzo').onclick = function () { self.scale = Math.max(0.5, self.scale - 0.2); self.render(); };
-  el.querySelector('.vzi').onclick = function () { self.scale = Math.min(4, self.scale + 0.2); self.render(); };
+  el.querySelector('.vzo').onclick = function () { self.scale = Math.max(0.3, self.cur - 0.25); self.render(); };
+  el.querySelector('.vzi').onclick = function () { self.scale = Math.min(5, self.cur + 0.25); self.render(); };
+  el.querySelector('.vn').onclick = function () { self.fit(); };
   el.querySelector('.vd').onclick = function () { self.download(); };
   this.load(0);
 }
@@ -768,11 +866,15 @@ Viewer.prototype.load = function (i) {
   }).then(function (pdf) { self.pdf = pdf; self.render(); })
     .catch(function (e) { cv.innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
 };
+Viewer.prototype.fit = function () { this.scale = 0; this.render(); };
 Viewer.prototype.render = function () {
   var self = this; if (!self.pdf) return;
   self.el.querySelector('.vn').textContent = 'Page ' + self.page + ' / ' + self.pdf.numPages;
   self.pdf.getPage(self.page).then(function (pg) {
-    var vp = pg.getViewport({ scale: self.scale });
+    var cvEl = self.el.querySelector('.cv');
+    // first view fits the page to the available width (phones otherwise show a quarter of the page)
+    self.cur = self.scale || Math.max(0.3, ((cvEl.clientWidth || 800) - 24) / pg.getViewport({ scale: 1 }).width);
+    var vp = pg.getViewport({ scale: self.cur });
     var c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
     var cv = self.el.querySelector('.cv'); cv.innerHTML = ''; cv.appendChild(c);
     return pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
@@ -800,10 +902,10 @@ function viewVerifyQueue(v) {
     d.batches.forEach(function (b) { b.docs.forEach(function (x) { if (x.status === 'UNDER_VERIFICATION') list.push({ b: b, d: x }); }); });
     list.sort(function (a, b) { return ms(a.d.verifyDueAt) - ms(b.d.verifyDueAt); });
     v.innerHTML = '<h2>Verification queue</h2><p class="muted">Each upload must be verified within ' + S.boot.config.verifyHours + ' working hours (Sundays and declared holidays excluded). Oldest first.</p>' +
-      (list.length ? '<div class="tw"><table><thead><tr><th>Batch</th><th>Document</th><th>Uploaded</th><th>Verify by</th><th></th></tr></thead><tbody>' + list.map(function (i) {
+      (list.length ? '<div class="tw"><table class="cards"><thead><tr><th>Batch</th><th>Document</th><th>Uploaded</th><th>Verify by</th><th></th></tr></thead><tbody>' + list.map(function (i) {
         return '<tr class="' + (i.d.overdue ? 'over' : '') + '"><td><b>' + esc(i.b.batchNo) + '</b><br><span class="small">' + esc(i.b.product) + ' &middot; ' + esc(i.b.customer) + '</span></td><td>' + esc(i.d.label) +
-          '<br><span class="small">Version ' + i.d.currentVersion + (Number(i.d.rejectCount) ? ' (re-upload after ' + i.d.rejectCount + ' rejection(s))' : '') + '</span></td><td>' + fDT(i.d.uploadedAt) + '<br><span class="small">' + esc(i.d.uploaderName || '') + '</span></td>' +
-          '<td>' + fDT(i.d.verifyDueAt) + '<br>' + left(i.d.verifyDueAt) + '</td><td><button class="btn sm" onclick="openVerify(\'' + i.b.id + '\',\'' + i.d.id + '\')">Verify</button></td></tr>';
+          '<br><span class="small">Version ' + i.d.currentVersion + (Number(i.d.rejectCount) ? ' (re-upload after ' + i.d.rejectCount + ' rejection(s))' : '') + checkChip(i.d) + '</span></td><td data-l="Uploaded">' + fDT(i.d.uploadedAt) + '<br><span class="small">' + esc(i.d.uploaderName || '') + '</span></td>' +
+          '<td data-l="Verify by">' + fDT(i.d.verifyDueAt) + '<br>' + left(i.d.verifyDueAt) + '</td><td><button class="btn sm" onclick="openVerify(\'' + i.b.id + '\',\'' + i.d.id + '\')">Verify</button></td></tr>';
       }).join('') + '</tbody></table></div>' : '<div class="card muted">Nothing waiting for verification.</div>');
   });
 }
@@ -820,7 +922,8 @@ function openVerify(batchId, docId) {
     VF = { b: b, d: d, v: v, items: items, ans: {}, obs: [] };
     var prev = b.observations.filter(function (o) { return o.docId === docId; });
     bg.querySelector('.mh h2').innerHTML = esc(d.label) + ' &middot; Batch ' + esc(b.batchNo) + ' &middot; v' + v.versionNo;
-    $('vfb').innerHTML = '<div class="split"><div class="viewer" id="vw2"></div><div>' +
+    $('vfb').innerHTML = '<div class="vtabs"><button onclick="vtab(this,0)">Scan</button><button class="on" onclick="vtab(this,1)">Checks &amp; decision</button></div>' +
+      '<div class="split"><div class="viewer" id="vw2"></div><div class="show">' +
       '<div class="facts"><div><b>Product</b>' + esc(b.product) + '</div><div><b>Batch size</b>' + esc(b.batchSize) + '</div><div><b>Customer</b>' + esc(b.customer) + '</div>' +
       '<div><b>Dispatch</b>' + fYmd(b.dispatchDate) + ' / ' + esc(b.invoiceNo) + '</div><div><b>Uploaded</b>' + fDT(v.uploadedAt) + ' by ' + esc(v.uploaderName) + '</div>' +
       '<div><b>Pages</b>' + v.actualPages + '</div><div><b>Verify by</b>' + fDT(v.verifyDueAt) + ' ' + left(v.verifyDueAt) + '</div></div>' +
@@ -834,10 +937,17 @@ function openVerify(batchId, docId) {
       sigField('vfsig') + '<label class="f" style="margin-top:8px">Your password (electronic signature)</label><input type="password" id="vfp" autocomplete="current-password">' +
       '<div id="vferr"></div><div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn bad" id="vfrej" onclick="decide(\'REJECT\')">Reject - return to ' + d.dept + '</button><button class="btn ok" id="vfacc" onclick="decide(\'ACCEPT\')">Accept - Verified OK</button></div>' +
       '</div></div>';
-    new Viewer($('vw2'), v.id, v.files);
+    VF.viewer = new Viewer($('vw2'), v.id, v.files);
     drawChecklist(); drawObs();
     loadChecks(v.id, 'ckres', true);
   }).catch(function (e) { $('vfb').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; });
+}
+/* Phone: the scan and the checks/decision column are shown one at a time. */
+function vtab(btn, i) {
+  var bar = btn.parentNode, cols = bar.nextElementSibling.children;
+  Array.prototype.forEach.call(bar.children, function (x, k) { x.className = k === i ? 'on' : ''; });
+  Array.prototype.forEach.call(cols, function (x, k) { x.className = x.className.replace(/\s*\bshow\b/, '') + (k === i ? ' show' : ''); });
+  if (i === 0 && VF && VF.viewer) VF.viewer.fit();
 }
 function drawChecklist() {
   $('ckl').innerHTML = VF.items.map(function (it, i) {
@@ -908,6 +1018,18 @@ function aiNoteHtml(text) {
   return esc(head) + ':' + major.map(line).join('') +
     (minor.length ? '<details style="margin-top:4px"><summary class="muted">' + minor.length + ' minor remark(s)</summary>' + minor.map(line).join('') + '</details>' : '');
 }
+/* While a reading is running, the panel refreshes itself every 40 s (and nudges the queue) so QA sees the
+   values the moment they are ready instead of reloading or waiting for the 5-minute timer. */
+function pollChecks(box, versionId, qa) {
+  clearTimeout(S.ckPoll);
+  S.ckPoll = setTimeout(function () {
+    if (!S.token || !document.body.contains(box)) return;
+    call('runAiNow', {}).catch(function () {}).then(function () {
+      if (!document.body.contains(box)) return;
+      return call('getChecks', { versionId: versionId }).then(function (c) { renderChecks(box, c, versionId, qa); });
+    }).catch(function () { pollChecks(box, versionId, qa); });
+  }, window.CK_POLL_MS || 40000);
+}
 function renderChecks(box, c, versionId, qa) {
   if (!c.job && !c.results.length && !c.findings.length) { box.innerHTML = '<p class="small muted">No values were recorded for this version (no approved limits at upload time). Verify all values manually.</p>'; return; }
   var html = '';
@@ -916,13 +1038,13 @@ function renderChecks(box, c, versionId, qa) {
     html += '<div class="card small" style="padding:10px;background:#f8fafc"><span class="spin"></span> ' + (c.job.reading === '2'
       ? 'The first reading was unsure about a value, so the scan is being read a second time by the stronger model (started ' + fDT(c.job.createdAt) + '; a few minutes). The values below are from the first reading and will update.'
       : 'Claude is reading the scan (started ' + fDT(c.job.createdAt) + '; usually a few minutes). Values will appear here.') +
+      ' <span class="muted">This panel refreshes by itself.</span>' +
       (qa ? ' <button class="btn sm sec" onclick="skipAi(\'' + versionId + '\')">Proceed without automatic check</button>' : '') + '</div>';
-  }
+    pollChecks(box, versionId, qa);
+  } else { clearTimeout(S.ckPoll); }
   var open = c.findings.filter(function (f) { return f.status === 'OPEN'; });
   var done = c.findings.filter(function (f) { return f.status === 'RESOLVED'; });
-  c.findings.filter(function (f) { return f.status === 'NOTE'; }).forEach(function (f) {
-    html += '<div class="small" style="padding:7px 10px;margin-bottom:8px;border:1px solid var(--line);border-radius:8px;background:var(--grayb)"><span class="chip c-gray">Note</span> ' + (f.type === 'AI_NOTE' ? aiNoteHtml(f.text) : esc(f.text)) + '</div>';
-  });
+  var notes = c.findings.filter(function (f) { return f.status === 'NOTE'; });
   if (open.length) {
     html += '<div style="border:1px solid var(--line);border-radius:8px;margin-bottom:8px">' + open.map(function (f) {
       return '<div style="padding:7px 10px;border-bottom:1px solid var(--line);background:' + (f.severity === 'BLOCK' ? '#fff1f2' : '#fffbeb') + '"><span class="chip ' + (f.severity === 'BLOCK' ? 'c-bad' : 'c-warn') + '">' + (f.severity === 'BLOCK' ? 'Blocks acceptance' : 'Review') + '</span> ' +
@@ -943,6 +1065,10 @@ function renderChecks(box, c, versionId, qa) {
         (qa ? '<td>' + (r.limitId ? '<button class="btn sm sec" onclick="correctResult(\'' + r.id + '\',\'' + esc(r.parameter).replace(/'/g, '') + '\',\'' + versionId + '\')">Correct</button>' : '') + '</td>' : '') + '</tr>';
     }).join('') + '</tbody></table></div>';
   }
+  // remarks from the reading come after the values: Critical / Major one per line, Minor folded away
+  notes.forEach(function (f) {
+    html += '<div class="small" style="padding:7px 10px;margin-top:8px;border:1px solid var(--line);border-radius:8px;background:var(--grayb)"><span class="chip c-gray">Note</span> ' + (f.type === 'AI_NOTE' ? aiNoteHtml(f.text) : esc(f.text)) + '</div>';
+  });
   if (hdr.length) html += '<details class="small" style="margin-top:6px"><summary>Header data read from the document</summary>' + hdr.map(function (h) { return '<div>' + esc(h.parameter) + ': <b>' + esc(h.value) + '</b></div>'; }).join('') + '</details>';
   if (done.length) html += '<details class="small" style="margin-top:6px"><summary>' + done.length + ' flag(s) resolved</summary>' + done.map(function (f) { return '<div>' + esc(f.text) + ' &rarr; <i>' + (f.devRef ? 'Ref ' + esc(f.devRef) + ': ' : '') + esc(f.resolution) + '</i> (' + esc(f.resolvedBy) + ')</div>'; }).join('') + '</details>';
   if (qa && c.job && !running) html += '<div style="margin-top:6px"><button class="btn sm sec" onclick="recheck(\'' + versionId + '\')">Run the automatic check again</button></div>';
@@ -1021,9 +1147,9 @@ function viewHardcopy(v) {
     d.batches.forEach(function (b) { b.docs.forEach(function (x) { if (x.status === 'HARDCOPY_PENDING' || x.status === 'HARDCOPY_DISCREPANCY') list.push({ b: b, d: x }); }); });
     list.sort(function (a, b) { return ms(a.d.hardcopyDueAt) - ms(b.d.hardcopyDueAt); });
     v.innerHTML = '<h2>Hardcopy receipt</h2><p class="muted">Originals are due within ' + 3 + ' working days of Verified OK. Check the page count against the verified scan and record the storage location.</p>' +
-      (list.length ? '<div class="tw"><table><thead><tr><th>Batch</th><th>Document</th><th>Verified OK</th><th>Hardcopy due</th><th></th></tr></thead><tbody>' + list.map(function (i) {
-        return '<tr class="' + (i.d.overdue ? 'over' : '') + '"><td><b>' + esc(i.b.batchNo) + '</b><br><span class="small">' + esc(i.b.product) + '</span></td><td>' + esc(i.d.label) + '<br>' + chip(DOC_STATUS, i.d.status) + '</td><td>' + fDT(i.d.verifiedAt) +
-          '</td><td>' + fD(i.d.hardcopyDueAt) + '<br>' + left(i.d.hardcopyDueAt) + '</td><td>' +
+      (list.length ? '<div class="tw"><table class="cards"><thead><tr><th>Batch</th><th>Document</th><th>Verified OK</th><th>Hardcopy due</th><th></th></tr></thead><tbody>' + list.map(function (i) {
+        return '<tr class="' + (i.d.overdue ? 'over' : '') + '"><td><b>' + esc(i.b.batchNo) + '</b><br><span class="small">' + esc(i.b.product) + '</span></td><td>' + esc(i.d.label) + '<br>' + chip(DOC_STATUS, i.d.status) + '</td><td data-l="Verified OK">' + fDT(i.d.verifiedAt) +
+          '</td><td data-l="Hardcopy due">' + fD(i.d.hardcopyDueAt) + '<br>' + left(i.d.hardcopyDueAt) + '</td><td>' +
           (i.d.status === 'HARDCOPY_PENDING' ? '<button class="btn sm" onclick="hardcopyDlg(\'' + i.d.id + '\')">Record receipt</button> ' : '') +
           '<button class="btn sm sec" onclick="openBatch(\'' + i.b.id + '\')">Open</button></td></tr>';
       }).join('') + '</tbody></table></div>' : '<div class="card muted">No hardcopies pending.</div>');
